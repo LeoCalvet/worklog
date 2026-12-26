@@ -1,0 +1,71 @@
+name: CI - Unit Tests
+
+on:
+  push:
+    branches: [production]
+  pull_request:
+    branches: [production]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go-unit-tests:
+    name: Go backend unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet on internal packages
+        run: go vet ./internal/...
+
+      - name: Run Go unit tests with race detector
+        run: |
+          go test -v -count=1 -race -coverprofile=coverage.out \
+            ./internal/assets/... \
+            ./internal/domain/... \
+            ./internal/storage/... \
+            ./internal/engine/... \
+            ./internal/services/...
+          go tool cover -func=coverage.out | tail -n 1
+
+  frontend-unit-tests:
+    name: Frontend typecheck & unit tests
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run Vitest unit & component tests
+        run: npm test
+
+      - name: Verify production frontend bundle
+        run: npm run build

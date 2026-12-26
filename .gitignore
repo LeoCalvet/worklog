@@ -1,0 +1,12 @@
+.task
+.tools
+.wails
+bin
+coverage.out
+frontend/dist
+frontend/node_modules
+build/linux/appimage/.runtime-root
+wails.yaml
+*.db
+*.db-wal
+*.db-shm

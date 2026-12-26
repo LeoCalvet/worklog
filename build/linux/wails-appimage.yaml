@@ -1,0 +1,39 @@
+version: 3
+project:
+  name: worklog
+  product_name: Worklog
+  identifier: dev.calvet.worklog
+  version: 0.1.0
+  binary_name: worklog
+  build_number: 1
+  company: Leonardo Calvet
+  description: Local-first time tracker, Pomodoro, calendar timeline, timers, and alarms
+  copyright: "(c) 2026 Leonardo Calvet"
+  comments: Local-first productivity clock and time tracker
+  icon: build/appicon.png
+frontend:
+  disabled: false
+  directory: frontend
+  install: [sh, -c, "test -d node_modules"]
+  build: [npm, run, build]
+  dev: [npm, run, dev]
+  output: frontend/dist
+  bindings:
+    typescript: true
+    interfaces: true
+    output: bindings
+    models_filename: models
+    index_filename: index
+    time_type: string
+build:
+  output: bin
+  tags: []
+  trim_path: true
+  strip: true
+  vcs_info: false
+  obfuscated: false
+targets:
+  linux/amd64: {}
+packages:
+  appimage:
+    icon: build/appicon.png

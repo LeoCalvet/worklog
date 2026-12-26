@@ -1,0 +1,91 @@
+name: CI - Linux AppImage
+
+on:
+  push:
+    branches: [production]
+  pull_request:
+    branches: [production]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-appimage:
+    name: Build & verify Linux AppImage (amd64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK4 & WebKitGTK 6.0 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libwebkitgtk-6.0-dev \
+            binutils
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Wails v3 CLI
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Package AppImage
+        run: |
+          wails3 version
+          ./scripts/package-appimage.sh
+
+      - name: Verify AppImage contents and WebKit helper relocation
+        run: |
+          APPIMAGE="$(ls bin/worklog-*-amd64.AppImage | head -n1)"
+          test -x "$APPIMAGE"
+
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "$VERIFY_DIR"' EXIT
+          (cd "$VERIFY_DIR" && "$GITHUB_WORKSPACE/$APPIMAGE" --appimage-extract >/dev/null)
+
+          test -x "$VERIFY_DIR/squashfs-root/AppRun"
+          test -x "$VERIFY_DIR/squashfs-root/usr/bin/worklog"
+          test -f "$VERIFY_DIR/squashfs-root/worklog.desktop"
+          test -f "$VERIFY_DIR/squashfs-root/worklog.png"
+          test -f "$VERIFY_DIR/squashfs-root/usr/lib/libwebkitgtk-6.0.so.4"
+          test -x "$VERIFY_DIR/squashfs-root/usr/lib/webkitgtk-6.0/WebKitNetworkProcess"
+          test -x "$VERIFY_DIR/squashfs-root/usr/lib/webkitgtk-6.0/WebKitWebProcess"
+
+          strings "$VERIFY_DIR/squashfs-root/usr/lib/libwebkitgtk-6.0.so.4" > "$VERIFY_DIR/webkit_strings.txt"
+          grep -qF '././webkitgtk-6.0/' "$VERIFY_DIR/webkit_strings.txt"
+          if grep -qF '/usr././' "$VERIFY_DIR/webkit_strings.txt"; then
+            echo "ERROR: Corrupted usrmerge WebKit path (/usr././) found inside AppImage!"
+            exit 1
+          fi
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: worklog-linux-amd64-appimage
+          path: bin/worklog-*-amd64.AppImage
+          retention-days: 14

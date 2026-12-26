@@ -1,0 +1,102 @@
+name: CI - Linux Integrations
+
+on:
+  push:
+    branches: [production]
+  pull_request:
+    branches: [production]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux-integrations:
+    name: Linux desktop, D-Bus, Wayland, GTK4 & server integrations
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK4, WebKitGTK 6.0, D-Bus, and audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libwebkitgtk-6.0-dev \
+            dbus-x11 \
+            pipewire-audio-client-libraries \
+            pulseaudio-utils \
+            alsa-utils
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build embedded frontend assets
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Vet full application (including CGO / GTK4 entrypoint)
+        run: go vet ./...
+
+      - name: Run Linux D-Bus, Wayland idle, audio, and tray integration tests
+        run: |
+          set -o pipefail
+          dbus-run-session -- go test -v -count=1 -race . ./internal/desktop/... | tee /tmp/linux-integration.log
+          if grep -q -- "--- SKIP:" /tmp/linux-integration.log; then
+            echo "ERROR: One or more Linux integration tests were skipped unexpectedly."
+            exit 1
+          fi
+
+      - name: Build native GTK4 / WebKitGTK 6.0 binary and verify linked libraries
+        run: |
+          mkdir -p bin
+          go build -tags production -trimpath -buildvcs=false -o bin/worklog .
+          ldd bin/worklog
+          ldd bin/worklog | grep -q "libgtk-4"
+          ldd bin/worklog | grep -q "libwebkitgtk-6.0"
+
+      - name: Build and smoke-test Wails server mode (HTTP + SQLite + SIGTERM)
+        run: |
+          ./scripts/build-web.sh
+          TMP_DATA="$(mktemp -d)"
+          WAILS_SERVER_HOST=127.0.0.1 WAILS_SERVER_PORT=18080 XDG_DATA_HOME="$TMP_DATA" ./bin/worklog-server > /tmp/worklog-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -rf "$TMP_DATA"' EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          HTML="$(curl -fsS http://127.0.0.1:18080/)"
+          echo "$HTML" | grep -q "<title>Worklog</title>"
+
+          JS_ASSET="$(echo "$HTML" | grep -oE '/assets/[^"]+\.js' | head -n1)"
+          CSS_ASSET="$(echo "$HTML" | grep -oE '/assets/[^"]+\.css' | head -n1)"
+          test -n "$JS_ASSET" && curl -fsS "http://127.0.0.1:18080${JS_ASSET}" >/dev/null
+          test -n "$CSS_ASSET" && curl -fsS "http://127.0.0.1:18080${CSS_ASSET}" >/dev/null
+
+          test -f "$TMP_DATA/worklog/worklog.db"
+          kill -TERM "$SERVER_PID"
+          wait "$SERVER_PID" || true
