@@ -4,6 +4,7 @@ import {
   ClockAlarmTriggered,
   ClockTimerFinished,
   ClockTimersUpdated,
+  GcalStatusChanged,
   TrackerEntrySaved,
   TrackerIdleDetected,
   TrackerPhaseCompleted,
@@ -13,6 +14,7 @@ import {
   ClockService,
   EntryService,
   GoalService,
+  GoogleCalendarService,
   ProjectService,
   SettingsService,
   StatsService,
@@ -21,6 +23,7 @@ import {
 import type {
   AlarmResolvedPayload,
   CountdownTimer,
+  GoogleSyncStatus,
   IdlePrompt,
   PhaseCompletedPayload,
   RingingAlarm,
@@ -73,6 +76,9 @@ export const wailsApi: WorkLogApi = {
     },
     discard: async () => normalizeTracker(await TrackerService.Discard()),
     resolveIdle: async (action) => normalizeTracker(await TrackerService.ResolveIdle(action)),
+    setFocusMode: async (active) => {
+      await TrackerService.SetFocusMode(active);
+    },
   },
   entries: {
     list: async (filter) => ((await EntryService.List(filter)) ?? []).map(normalizeEntry),
@@ -138,6 +144,24 @@ export const wailsApi: WorkLogApi = {
   settings: {
     get: async () => SettingsService.Get(),
     save: async (cfg) => SettingsService.Save(cfg),
+    getPlatform: async () => SettingsService.GetPlatform(),
+  },
+  gcal: {
+    getStatus: async () => GoogleCalendarService.GetStatus(),
+    saveCredentials: async (clientId, clientSecret) =>
+      GoogleCalendarService.SaveCredentials(clientId, clientSecret),
+    importCredentialsJSON: async (rawJson) =>
+      GoogleCalendarService.ImportCredentialsJSON(rawJson),
+    startAuth: async () => GoogleCalendarService.StartAuth(),
+    cancelAuth: async () => {
+      await GoogleCalendarService.CancelAuth();
+    },
+    disconnect: async () => GoogleCalendarService.Disconnect(),
+    listCalendars: async () => (await GoogleCalendarService.ListCalendars()) ?? [],
+    selectCalendar: async (calendarId, calendarName) =>
+      GoogleCalendarService.SelectCalendar(calendarId, calendarName),
+    setSyncEnabled: async (enabled) => GoogleCalendarService.SetSyncEnabled(enabled),
+    syncPending: async () => GoogleCalendarService.SyncPending(),
   },
   events: {
     onTrackerTick: (cb) =>
@@ -174,6 +198,10 @@ export const wailsApi: WorkLogApi = {
     onAlarmResolved: (cb) =>
       Events.On(ClockAlarmResolved, (ev) => {
         if (ev?.data) cb(ev.data as AlarmResolvedPayload);
+      }),
+    onGoogleStatusChanged: (cb) =>
+      Events.On(GcalStatusChanged, (ev) => {
+        if (ev?.data) cb(ev.data as GoogleSyncStatus);
       }),
   },
 };

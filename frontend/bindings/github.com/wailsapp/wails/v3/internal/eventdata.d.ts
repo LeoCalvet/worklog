@@ -19,6 +19,7 @@ declare module "@wailsio/runtime" {
             "clock:alarm-triggered": domain$0.RingingAlarm;
             "clock:timer-finished": domain$0.CountdownTimer;
             "clock:timers-updated": domain$0.CountdownTimer[] | null;
+            "gcal:status-changed": domain$0.GoogleSyncStatus;
             "tracker:entry-saved": domain$0.TimeEntry;
             "tracker:idle-detected": domain$0.IdlePrompt;
             "tracker:phase-completed": main$0.PhaseCompletedPayload;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pause, Play, SkipForward, Square, Trash2, X } from "lucide-react";
+import { Maximize2, Pause, Play, SkipForward, Square, Trash2, X } from "lucide-react";
 import type {
   Project,
   Settings,
@@ -16,6 +16,7 @@ interface TrackerBarProps {
   projects: Project[];
   tags: Tag[];
   isMobile: boolean;
+  onOpenFocusMode?: () => void;
   onStartTracker: (input: StartTrackerInput) => Promise<void>;
   onUpdateActive: (description: string, projectId: number | null, tagIds: number[]) => Promise<void>;
   onPause: () => Promise<void>;
@@ -31,6 +32,7 @@ export function TrackerBar({
   projects,
   tags,
   isMobile,
+  onOpenFocusMode,
   onStartTracker,
   onUpdateActive,
   onPause,
@@ -249,6 +251,17 @@ export function TrackerBar({
             </div>
 
             <div className="flex items-center gap-1.5">
+              {onOpenFocusMode && (
+                <button
+                  type="button"
+                  onClick={onOpenFocusMode}
+                  aria-label={t.focusMode.title}
+                  title={t.focusMode.enter}
+                  className="rounded-md border border-[#E5E5E5] bg-[#FCFAF8] p-1.5 text-[#555555] hover:border-[#DC4C3E] hover:text-[#DC4C3E]"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+              )}
               {!tracker.active ? (
                 <button
                   type="submit"

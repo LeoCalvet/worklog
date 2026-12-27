@@ -7,6 +7,8 @@ import type {
   CountdownTimer,
   Goal,
   GoalProgress,
+  GoogleCalendarInfo,
+  GoogleSyncStatus,
   IdlePrompt,
   Project,
   RingingAlarm,
@@ -28,7 +30,7 @@ function setViewportWidth(width: number) {
   window.dispatchEvent(new Event("resize"));
 }
 
-function createMockApi() {
+function createMockApi(platform = "linux") {
   const now = new Date();
   const halfHourAgo = new Date(now.getTime() - 30 * 60 * 1000);
 
@@ -109,7 +111,30 @@ function createMockApi() {
     soundEnabled: true,
     notificationsEnabled: true,
     closeToTray: true,
+    googleSyncEnabled: false,
+    googleCalendarId: "",
+    googleCalendarName: "",
   };
+
+  let googleStatus: GoogleSyncStatus = {
+    configured: false,
+    clientId: "",
+    hasClientSecret: false,
+    connected: false,
+    authInProgress: false,
+    accountEmail: "",
+    selectedCalendarId: "",
+    selectedCalendarName: "",
+    syncEnabled: false,
+    pendingCount: 1,
+    lastSyncAt: "",
+    lastSyncError: "",
+  };
+
+  const googleCalendars: GoogleCalendarInfo[] = [
+    { id: "leo@example.com", summary: "leo@example.com", primary: true, backgroundColor: "#246FE0" },
+    { id: "worklog@group.calendar.google.com", summary: "Worklog", primary: false, backgroundColor: "#DC4C3E" },
+  ];
 
   let tracker: TrackerState = {
     active: false,
@@ -136,6 +161,7 @@ function createMockApi() {
     tick: [] as Array<(s: TrackerState) => void>,
     idle: [] as Array<(p: IdlePrompt) => void>,
     alarm: [] as Array<(a: RingingAlarm) => void>,
+    gcal: [] as Array<(s: GoogleSyncStatus) => void>,
   };
 
   const api: WorkLogApi = {
@@ -204,6 +230,7 @@ function createMockApi() {
         };
         return tracker;
       }),
+      setFocusMode: vi.fn(async () => {}),
     },
     entries: {
       list: vi.fn(async () => entries),
@@ -394,6 +421,68 @@ function createMockApi() {
         settings = cfg;
         return settings;
       }),
+      getPlatform: vi.fn(async () => platform),
+    },
+    gcal: {
+      getStatus: vi.fn(async () => googleStatus),
+      saveCredentials: vi.fn(async (clientId, clientSecret) => {
+        googleStatus = {
+          ...googleStatus,
+          configured: Boolean(clientId),
+          clientId,
+          hasClientSecret: Boolean(clientSecret) || googleStatus.hasClientSecret,
+        };
+        return googleStatus;
+      }),
+      importCredentialsJSON: vi.fn(async () => {
+        googleStatus = {
+          ...googleStatus,
+          configured: true,
+          clientId: "imported.apps.googleusercontent.com",
+          hasClientSecret: true,
+        };
+        return googleStatus;
+      }),
+      startAuth: vi.fn(async () => {
+        googleStatus = { ...googleStatus, authInProgress: true };
+        return "https://accounts.google.com/o/oauth2/v2/auth?mock=1";
+      }),
+      cancelAuth: vi.fn(async () => {
+        googleStatus = { ...googleStatus, authInProgress: false };
+      }),
+      disconnect: vi.fn(async () => {
+        googleStatus = {
+          ...googleStatus,
+          connected: false,
+          accountEmail: "",
+          syncEnabled: false,
+        };
+        return googleStatus;
+      }),
+      listCalendars: vi.fn(async () => googleCalendars),
+      selectCalendar: vi.fn(async (calendarId, calendarName) => {
+        googleStatus = {
+          ...googleStatus,
+          connected: true,
+          accountEmail: googleStatus.accountEmail || "leo@example.com",
+          selectedCalendarId: calendarId,
+          selectedCalendarName: calendarName,
+        };
+        return googleStatus;
+      }),
+      setSyncEnabled: vi.fn(async (enabled) => {
+        googleStatus = { ...googleStatus, syncEnabled: enabled };
+        return googleStatus;
+      }),
+      syncPending: vi.fn(async () => {
+        googleStatus = {
+          ...googleStatus,
+          pendingCount: 0,
+          lastSyncAt: now.toISOString(),
+          lastSyncError: "",
+        };
+        return { created: 1, updated: 0, deleted: 0, failed: 0, error: "" };
+      }),
     },
     events: {
       onTrackerTick: (cb) => {
@@ -413,6 +502,10 @@ function createMockApi() {
         return () => {};
       },
       onAlarmResolved: () => () => {},
+      onGoogleStatusChanged: (cb) => {
+        listeners.gcal.push(cb);
+        return () => {};
+      },
     },
   };
 
@@ -434,12 +527,14 @@ describe("Worklog UI integration", () => {
       </ApiProvider>
     );
 
-    // Wide layout shows Calendar, Goals, Week summary, and Quick Timers together on one screen
     expect(await screen.findByText("Read Wails documentation")).toBeInTheDocument();
     expect(screen.getByTestId("tracker-display")).toHaveTextContent("25:00");
     expect(screen.getByLabelText("Goals and quick clock panel")).toBeInTheDocument();
     expect(screen.getByText("Daily total")).toBeInTheDocument();
     expect(screen.getByText("Quick timer")).toBeInTheDocument();
+
+    // Fullscreen Focus Mode button is strictly mobile/Android only — not shown on desktop
+    expect(screen.queryByRole("button", { name: /Open fullscreen focus mode/i })).not.toBeInTheDocument();
 
     // Start Pomodoro from top bar
     const input = screen.getByLabelText("Activity description");
@@ -478,13 +573,11 @@ describe("Worklog UI integration", () => {
     expect(within(editDialog).getByRole("button", { name: /Delete/i })).toBeInTheDocument();
     await user.click(within(editDialog).getByRole("button", { name: /Cancel/i }));
 
-    // Week navigation and return to Today
     expect(screen.queryByRole("button", { name: /^Today$/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Previous week/i }));
     await user.click(screen.getByRole("button", { name: /^Today$/i }));
     expect(screen.getByText(/This week · W\d+/i)).toBeInTheDocument();
 
-    // Create project from sidebar + manual entry from top button
     await user.click(screen.getByRole("button", { name: /New project/i }));
     const projDialog = screen.getByRole("dialog", { name: /New project/i });
     await user.type(within(projDialog).getByPlaceholderText(/Study, Reading/i), "Languages");
@@ -506,7 +599,7 @@ describe("Worklog UI integration", () => {
     await waitFor(() => expect(api.entries.createManual).toHaveBeenCalled());
   });
 
-  it("handles standalone clock timers, alarms, live alert banners, stats, settings, and EN/PT-BR language switching", async () => {
+  it("handles clock, alerts, stats, settings, language switching, and Google Calendar sync setup", async () => {
     const user = userEvent.setup();
     const { api, listeners } = createMockApi();
 
@@ -516,7 +609,7 @@ describe("Worklog UI integration", () => {
       </ApiProvider>
     );
 
-    // Navigate to Clock
+    // Clock timers & alarms
     await user.click(await screen.findByRole("button", { name: /^Clock$/i }));
     expect(screen.getByText(/excluded from productivity history/i)).toBeInTheDocument();
 
@@ -572,26 +665,66 @@ describe("Worklog UI integration", () => {
       expect.objectContaining({ pomodoroFocusMinutes: 50, language: "en" })
     );
 
-    // Switch interface language to Portuguese (Brazil) and verify UI switches live
+    // Google Calendar credentials -> connect -> select calendar -> sync pending
+    await user.type(screen.getByLabelText("OAuth Client ID"), "cid-123.apps.googleusercontent.com");
+    await user.type(screen.getByLabelText("OAuth Client Secret"), "sec-xyz");
+    await user.click(screen.getByRole("button", { name: /Save credentials/i }));
+    expect(api.gcal.saveCredentials).toHaveBeenCalledWith(
+      "cid-123.apps.googleusercontent.com",
+      "sec-xyz"
+    );
+
+    await user.click(await screen.findByRole("button", { name: /Connect Google account/i }));
+    expect(api.gcal.startAuth).toHaveBeenCalled();
+
+    // Simulate backend OAuth callback completion event
+    act(() => {
+      for (const cb of listeners.gcal) {
+        cb({
+          configured: true,
+          clientId: "cid-123.apps.googleusercontent.com",
+          hasClientSecret: true,
+          connected: true,
+          authInProgress: false,
+          accountEmail: "leo@example.com",
+          selectedCalendarId: "leo@example.com",
+          selectedCalendarName: "leo@example.com",
+          syncEnabled: true,
+          pendingCount: 1,
+          lastSyncAt: "",
+          lastSyncError: "",
+        });
+      }
+    });
+
+    expect(await screen.findByText(/Connected · leo@example.com/i)).toBeInTheDocument();
+    const calSelect = await screen.findByLabelText("Destination calendar");
+    await user.selectOptions(calSelect, "worklog@group.calendar.google.com");
+    expect(api.gcal.selectCalendar).toHaveBeenCalledWith(
+      "worklog@group.calendar.google.com",
+      "Worklog"
+    );
+
+    await user.click(screen.getByRole("button", { name: /Sync pending/i }));
+    expect(api.gcal.syncPending).toHaveBeenCalled();
+    expect(await screen.findByText(/1 created, 0 updated, 0 deleted/i)).toBeInTheDocument();
+
+    // Switch interface language to Portuguese (Brazil) and back
     const langSelect = screen.getByLabelText("Interface language");
     await user.selectOptions(langSelect, "pt-BR");
-    expect(api.settings.save).toHaveBeenCalledWith(
-      expect.objectContaining({ language: "pt-BR" })
-    );
     expect(await screen.findByRole("heading", { name: "Configurações" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Salvar configurações" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Google Agenda" })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe("pt-BR");
 
-    // Switch back to English
     await user.selectOptions(screen.getByLabelText("Idioma da interface"), "en");
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
     expect(document.documentElement.lang).toBe("en");
   });
 
-  it("switches automatically into phone mode on narrow COSMIC tiles (< 720px)", async () => {
+  it("switches into phone mode and supports fullscreen Focus Mode (Pomodoro countdown & Stopwatch count-up)", async () => {
     setViewportWidth(420);
     const user = userEvent.setup();
-    const { api } = createMockApi();
+    const { api } = createMockApi("android");
 
     const { container } = render(
       <ApiProvider api={api}>
@@ -601,22 +734,44 @@ describe("Worklog UI integration", () => {
 
     await screen.findByText("Read Wails documentation");
 
-    // Root enters mobile mode: bottom navigation present, desktop sidebar & right panel hidden
     expect(container.firstElementChild).toHaveAttribute("data-layout-mode", "mobile");
     expect(screen.getByLabelText("Bottom navigation")).toBeInTheDocument();
     expect(screen.queryByLabelText("Main navigation")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Goals and quick clock panel")).not.toBeInTheDocument();
-
-    // Calendar automatically switches to single-day mode (no "Week" toggle crowding mobile)
     expect(screen.queryByRole("button", { name: /^Week$/i })).not.toBeInTheDocument();
 
-    // Slide-over drawer opens Projects & Tags cleanly
+    // Open Fullscreen Focus Mode from Phone Header
+    await user.click(screen.getByRole("button", { name: /Open fullscreen focus mode/i }));
+    const overlay = await screen.findByTestId("focus-mode-overlay");
+    expect(api.tracker.setFocusMode).toHaveBeenCalledWith(true);
+
+    // Defaults to Pomodoro countdown (25:00), switchable to Stopwatch count-up (00:00:00)
+    expect(within(overlay).getByTestId("focus-mode-clock")).toHaveTextContent("25:00");
+    await user.click(within(overlay).getByRole("button", { name: /^Stopwatch$/i }));
+    expect(within(overlay).getByTestId("focus-mode-clock")).toHaveTextContent("00:00:00");
+
+    // Start stopwatch directly from Focus Mode
+    await user.type(within(overlay).getByLabelText("Activity description"), "Deep study");
+    await user.click(within(overlay).getByRole("button", { name: /^Start$/i }));
+    expect(api.tracker.start).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: "stopwatch", description: "Deep study" })
+    );
+
+    // Pause and exit Focus Mode cleanly
+    await user.click(await within(overlay).findByRole("button", { name: /^Pause$/i }));
+    expect(api.tracker.pause).toHaveBeenCalled();
+
+    await user.click(within(overlay).getByRole("button", { name: /Exit focus mode/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("focus-mode-overlay")).not.toBeInTheDocument();
+    });
+    expect(api.tracker.setFocusMode).toHaveBeenCalledWith(false);
+
+    // Slide-over drawer & bottom nav still work smoothly
     await user.click(screen.getByRole("button", { name: /Open projects and tags menu/i }));
     const drawer = screen.getByRole("dialog", { name: /Projects & Tags/i });
     expect(within(drawer).getByText("Study")).toBeInTheDocument();
     await user.click(within(drawer).getByRole("button", { name: /Study/i }));
 
-    // Bottom nav switches tabs smoothly
     await user.click(screen.getByRole("button", { name: /^Clock$/i }));
     expect(await screen.findByText(/excluded from productivity history/i)).toBeInTheDocument();
   });

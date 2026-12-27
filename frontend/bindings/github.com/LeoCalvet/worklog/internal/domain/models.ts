@@ -83,6 +83,45 @@ export interface GoalProgress {
     "completed": boolean;
 }
 
+/**
+ * GoogleCalendarInfo describes a writable Google Calendar returned by calendarList.
+ */
+export interface GoogleCalendarInfo {
+    "id": string;
+    "summary": string;
+    "primary": boolean;
+    "backgroundColor": string;
+}
+
+/**
+ * GoogleSyncResult reports the outcome of a manual or automatic sync pass.
+ */
+export interface GoogleSyncResult {
+    "created": number;
+    "updated": number;
+    "deleted": number;
+    "failed": number;
+    "error": string;
+}
+
+/**
+ * GoogleSyncStatus is the safe, non-secret Google Calendar connection snapshot exposed to the UI.
+ */
+export interface GoogleSyncStatus {
+    "configured": boolean;
+    "clientId": string;
+    "hasClientSecret": boolean;
+    "connected": boolean;
+    "authInProgress": boolean;
+    "accountEmail": string;
+    "selectedCalendarId": string;
+    "selectedCalendarName": string;
+    "syncEnabled": boolean;
+    "pendingCount": number;
+    "lastSyncAt": string;
+    "lastSyncError": string;
+}
+
 export interface IdlePrompt {
     "idleStartedAt": string;
     "detectedAt": string;
@@ -142,6 +181,9 @@ export interface Settings {
     "soundEnabled": boolean;
     "notificationsEnabled": boolean;
     "closeToTray": boolean;
+    "googleSyncEnabled": boolean;
+    "googleCalendarId": string;
+    "googleCalendarName": string;
 }
 
 export interface StartTrackerInput {

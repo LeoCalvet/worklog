@@ -4,6 +4,7 @@
 import * as ClockService from "./clockservice.js";
 import * as EntryService from "./entryservice.js";
 import * as GoalService from "./goalservice.js";
+import * as GoogleCalendarService from "./googlecalendarservice.js";
 import * as ProjectService from "./projectservice.js";
 import * as SettingsService from "./settingsservice.js";
 import * as StatsService from "./statsservice.js";
@@ -12,6 +13,7 @@ export {
     ClockService,
     EntryService,
     GoalService,
+    GoogleCalendarService,
     ProjectService,
     SettingsService,
     StatsService,

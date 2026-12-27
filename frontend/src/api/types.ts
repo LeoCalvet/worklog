@@ -131,6 +131,39 @@ export interface Settings {
   soundEnabled: boolean;
   notificationsEnabled: boolean;
   closeToTray: boolean;
+  googleSyncEnabled: boolean;
+  googleCalendarId: string;
+  googleCalendarName: string;
+}
+
+export interface GoogleCalendarInfo {
+  id: string;
+  summary: string;
+  primary: boolean;
+  backgroundColor: string;
+}
+
+export interface GoogleSyncStatus {
+  configured: boolean;
+  clientId: string;
+  hasClientSecret: boolean;
+  connected: boolean;
+  authInProgress: boolean;
+  accountEmail: string;
+  selectedCalendarId: string;
+  selectedCalendarName: string;
+  syncEnabled: boolean;
+  pendingCount: number;
+  lastSyncAt: string;
+  lastSyncError: string;
+}
+
+export interface GoogleSyncResult {
+  created: number;
+  updated: number;
+  deleted: number;
+  failed: number;
+  error: string;
 }
 
 export interface IdlePrompt {
@@ -226,9 +259,9 @@ export interface WorkLogEvents {
   onTimerFinished: (cb: (timer: CountdownTimer) => void) => () => void;
   onAlarmTriggered: (cb: (alarm: RingingAlarm) => void) => () => void;
   onAlarmResolved: (cb: (payload: AlarmResolvedPayload) => void) => () => void;
+  onGoogleStatusChanged: (cb: (status: GoogleSyncStatus) => void) => () => void;
 }
 
-// Decoupled API boundary: implemented by Wails bindings today, swappable for HTTP on Web later.
 export interface WorkLogApi {
   tracker: {
     getState: () => Promise<TrackerState>;
@@ -241,6 +274,7 @@ export interface WorkLogApi {
     stop: () => Promise<TimeEntry | null>;
     discard: () => Promise<TrackerState>;
     resolveIdle: (action: "keep" | "discard_and_continue" | "discard_and_stop") => Promise<TrackerState>;
+    setFocusMode: (active: boolean) => Promise<void>;
   };
   entries: {
     list: (filter: EntryFilter) => Promise<TimeEntry[]>;
@@ -285,6 +319,19 @@ export interface WorkLogApi {
   settings: {
     get: () => Promise<Settings>;
     save: (cfg: Settings) => Promise<Settings>;
+    getPlatform: () => Promise<string>;
+  };
+  gcal: {
+    getStatus: () => Promise<GoogleSyncStatus>;
+    saveCredentials: (clientId: string, clientSecret: string) => Promise<GoogleSyncStatus>;
+    importCredentialsJSON: (rawJson: string) => Promise<GoogleSyncStatus>;
+    startAuth: () => Promise<string>;
+    cancelAuth: () => Promise<void>;
+    disconnect: () => Promise<GoogleSyncStatus>;
+    listCalendars: () => Promise<GoogleCalendarInfo[]>;
+    selectCalendar: (calendarId: string, calendarName: string) => Promise<GoogleSyncStatus>;
+    setSyncEnabled: (enabled: boolean) => Promise<GoogleSyncStatus>;
+    syncPending: () => Promise<GoogleSyncResult>;
   };
   events: WorkLogEvents;
 }

@@ -73,6 +73,14 @@ export interface Translations {
     noticeTimerDone: (label: string) => string;
     noticeShortSession: (minSec: number) => string;
   };
+  focusMode: {
+    title: string;
+    enter: string;
+    exit: string;
+    countdownHint: string;
+    countupHint: string;
+    paused: string;
+  };
   alerts: {
     alarmPrefix: string;
     alarmNoLabel: string;
@@ -229,6 +237,29 @@ export interface Translations {
     archived: string;
     editProjectAria: (name: string) => string;
     deleteProjectAria: (name: string) => string;
+    googleHeading: string;
+    googleSubtitle: string;
+    googleClientId: string;
+    googleClientSecret: string;
+    googleClientSecretSaved: string;
+    googleClientSecretPlaceholder: string;
+    googleSaveCreds: string;
+    googleImportJson: string;
+    googleLocalHint: string;
+    googleConnect: string;
+    googleConnecting: string;
+    googleCancelAuth: string;
+    googleDisconnect: string;
+    googleConnectedAs: (email: string) => string;
+    googleCalendarLabel: string;
+    googleCalendarNone: string;
+    googleRefreshCalendars: string;
+    googleAutoSyncToggle: string;
+    googleSyncPending: (count: number) => string;
+    googleSyncing: string;
+    googleLastSync: (when: string) => string;
+    googleSyncSummary: (created: number, updated: number, deleted: number) => string;
+    googleAuthBrowserHint: string;
   };
   modals: {
     entryCreateTitle: string;
@@ -353,6 +384,14 @@ export const en: Translations = {
     noticeTimerDone: (label) => `Timer finished: ${label || "Countdown complete"}.`,
     noticeShortSession: (minSec) =>
       `Session stopped without logging (shorter than ${minSec}s minimum).`,
+  },
+  focusMode: {
+    title: "Focus mode",
+    enter: "Open fullscreen focus mode",
+    exit: "Exit focus mode",
+    countdownHint: "Pomodoro countdown",
+    countupHint: "Stopwatch count-up",
+    paused: "Paused",
   },
   alerts: {
     alarmPrefix: "Alarm",
@@ -510,6 +549,34 @@ export const en: Translations = {
     archived: "Archived",
     editProjectAria: (name) => `Edit project ${name}`,
     deleteProjectAria: (name) => `Delete project ${name}`,
+    googleHeading: "Google Calendar",
+    googleSubtitle:
+      "One-way push sync (Worklog → Google Calendar) with mirrored edits, deletes, and offline queue.",
+    googleClientId: "OAuth Client ID",
+    googleClientSecret: "OAuth Client Secret",
+    googleClientSecretSaved: "Saved locally (leave blank to keep)",
+    googleClientSecretPlaceholder: "GOCSPX-...",
+    googleSaveCreds: "Save credentials",
+    googleImportJson: "Import credentials.json",
+    googleLocalHint:
+      "Stored locally only (mode 0600 in your app data folder) — never synced to Git.",
+    googleConnect: "Connect Google account",
+    googleConnecting: "Waiting for browser sign-in...",
+    googleCancelAuth: "Cancel sign-in",
+    googleDisconnect: "Disconnect",
+    googleConnectedAs: (email) => (email ? `Connected · ${email}` : "Connected"),
+    googleCalendarLabel: "Destination calendar",
+    googleCalendarNone: "Select a calendar",
+    googleRefreshCalendars: "Refresh list",
+    googleAutoSyncToggle: "Automatically push new, edited, and deleted entries",
+    googleSyncPending: (count) =>
+      count > 0 ? `Sync pending (${count})` : "Sync pending",
+    googleSyncing: "Syncing...",
+    googleLastSync: (when) => `Last sync: ${when}`,
+    googleSyncSummary: (created, updated, deleted) =>
+      `Synced (${created} created, ${updated} updated, ${deleted} deleted).`,
+    googleAuthBrowserHint:
+      "Complete sign-in in your browser. Worklog will update automatically.",
   },
   modals: {
     entryCreateTitle: "Manual entry",
@@ -634,6 +701,14 @@ export const ptBR: Translations = {
     noticeTimerDone: (label) => `Temporizador encerrado: ${label || "Tempo concluído"}.`,
     noticeShortSession: (minSec) =>
       `Sessão encerrada sem registro (duração menor que ${minSec}s).`,
+  },
+  focusMode: {
+    title: "Modo foco",
+    enter: "Abrir modo foco em tela cheia",
+    exit: "Sair do modo foco",
+    countdownHint: "Pomodoro regressivo",
+    countupHint: "Cronômetro progressivo",
+    paused: "Pausado",
   },
   alerts: {
     alarmPrefix: "Alarme",
@@ -791,6 +866,34 @@ export const ptBR: Translations = {
     archived: "Arquivado",
     editProjectAria: (name) => `Editar projeto ${name}`,
     deleteProjectAria: (name) => `Excluir projeto ${name}`,
+    googleHeading: "Google Agenda",
+    googleSubtitle:
+      "Envio unidirecional (Worklog → Google Agenda) com edições/exclusões espelhadas e fila offline.",
+    googleClientId: "OAuth Client ID",
+    googleClientSecret: "OAuth Client Secret",
+    googleClientSecretSaved: "Salvo localmente (deixe vazio para manter)",
+    googleClientSecretPlaceholder: "GOCSPX-...",
+    googleSaveCreds: "Salvar credenciais",
+    googleImportJson: "Importar credentials.json",
+    googleLocalHint:
+      "Salvo apenas localmente (permissão 0600 na pasta do app) — nunca enviado ao Git.",
+    googleConnect: "Conectar conta Google",
+    googleConnecting: "Aguardando login no navegador...",
+    googleCancelAuth: "Cancelar login",
+    googleDisconnect: "Desconectar",
+    googleConnectedAs: (email) => (email ? `Conectado · ${email}` : "Conectado"),
+    googleCalendarLabel: "Agenda destino",
+    googleCalendarNone: "Selecione uma agenda",
+    googleRefreshCalendars: "Atualizar lista",
+    googleAutoSyncToggle: "Enviar automaticamente entradas novas, editadas e excluídas",
+    googleSyncPending: (count) =>
+      count > 0 ? `Sincronizar pendentes (${count})` : "Sincronizar pendentes",
+    googleSyncing: "Sincronizando...",
+    googleLastSync: (when) => `Última sincronização: ${when}`,
+    googleSyncSummary: (created, updated, deleted) =>
+      `Sincronizado (${created} criados, ${updated} atualizados, ${deleted} removidos).`,
+    googleAuthBrowserHint:
+      "Conclua o login no seu navegador. O Worklog será atualizado automaticamente.",
   },
   modals: {
     entryCreateTitle: "Lançamento manual",

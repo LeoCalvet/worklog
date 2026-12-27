@@ -33,6 +33,13 @@ export function Resume(): $CancellablePromise<domain$0.TrackerState> {
     return $Call.ByID(269682004);
 }
 
+/**
+ * SetFocusMode toggles native immersive focus mode (Android fullscreen + keep-awake; no-op on desktop).
+ */
+export function SetFocusMode(active: boolean): $CancellablePromise<void> {
+    return $Call.ByID(2636988428, active);
+}
+
 export function SkipPhase(): $CancellablePromise<domain$0.TrackerState> {
     return $Call.ByID(1572814539);
 }

@@ -13,6 +13,10 @@ export function Get(): $CancellablePromise<domain$0.Settings> {
     return $Call.ByID(861103646);
 }
 
+export function GetPlatform(): $CancellablePromise<string> {
+    return $Call.ByID(3406983341);
+}
+
 export function Save(cfg: domain$0.Settings): $CancellablePromise<domain$0.Settings> {
     return $Call.ByID(986493183, cfg);
 }

@@ -5,6 +5,9 @@ import type {
   CountdownTimer,
   Goal,
   GoalProgress,
+  GoogleCalendarInfo,
+  GoogleSyncResult,
+  GoogleSyncStatus,
   ManualEntryInput,
   Project,
   RingingAlarm,
@@ -17,6 +20,7 @@ import type {
   UpdateEntryInput,
 } from "./api/types";
 import { AlertBanners } from "./components/AlertBanners";
+import { FocusModeOverlay } from "./components/FocusModeOverlay";
 import { MobileBottomNav, MobileDrawer, MobileHeader } from "./components/MobileNav";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { TrackerBar } from "./components/TrackerBar";
@@ -49,6 +53,24 @@ const DEFAULT_SETTINGS: Settings = {
   soundEnabled: true,
   notificationsEnabled: true,
   closeToTray: true,
+  googleSyncEnabled: false,
+  googleCalendarId: "",
+  googleCalendarName: "",
+};
+
+const DEFAULT_GOOGLE_STATUS: GoogleSyncStatus = {
+  configured: false,
+  clientId: "",
+  hasClientSecret: false,
+  connected: false,
+  authInProgress: false,
+  accountEmail: "",
+  selectedCalendarId: "",
+  selectedCalendarName: "",
+  syncEnabled: false,
+  pendingCount: 0,
+  lastSyncAt: "",
+  lastSyncError: "",
 };
 
 const DEFAULT_TRACKER: TrackerState = {
@@ -74,15 +96,21 @@ const DEFAULT_TRACKER: TrackerState = {
 
 export function App() {
   const api = useApi();
-  const { isMobile, isWide } = useViewport();
+  const { isMobile: viewportMobile, isWide } = useViewport();
+
+  const [platform, setPlatform] = useState<string>("linux");
+  const isPhoneAppMode = viewportMobile || platform === "android";
 
   const [activeTab, setActiveTab] = useState<NavTab>("workspace");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [focusModeOpen, setFocusModeOpen] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
 
   const [tracker, setTracker] = useState<TrackerState>(DEFAULT_TRACKER);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [googleStatus, setGoogleStatus] = useState<GoogleSyncStatus>(DEFAULT_GOOGLE_STATUS);
+  const [googleCalendars, setGoogleCalendars] = useState<GoogleCalendarInfo[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [entries, setEntries] = useState<TimeEntry[]>([]);
@@ -113,6 +141,20 @@ export function App() {
     document.documentElement.lang = lang;
   }, [lang]);
 
+  // Sync native Android fullscreen / keep-awake with Focus Mode overlay (no-op on desktop).
+  useEffect(() => {
+    if (!isPhoneAppMode && focusModeOpen) {
+      setFocusModeOpen(false);
+      return;
+    }
+    void api.tracker.setFocusMode(focusModeOpen && isPhoneAppMode);
+    return () => {
+      if (focusModeOpen) {
+        void api.tracker.setFocusMode(false);
+      }
+    };
+  }, [api, focusModeOpen, isPhoneAppMode]);
+
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
   }, []);
@@ -124,7 +166,7 @@ export function App() {
   }, [notice]);
 
   const refreshEntriesAndGoals = useCallback(async () => {
-    const [allEntries, progress, weekStats] = await Promise.all([
+    const [allEntries, progress, weekStats, gStatus] = await Promise.all([
       api.entries.list({
         fromDate: "",
         toDate: "",
@@ -135,10 +177,12 @@ export function App() {
       }),
       api.goals.getTodayProgress(),
       api.stats.getSummary("week"),
+      api.gcal.getStatus(),
     ]);
     setEntries(allEntries);
     setGoalProgress(progress);
     setWeekSummary(weekStats);
+    setGoogleStatus(gStatus);
   }, [api]);
 
   const refreshStats = useCallback(
@@ -170,21 +214,38 @@ export function App() {
     setRingingAlarms(ringingList);
   }, [api]);
 
+  const refreshGoogleCalendars = useCallback(async () => {
+    const cals = await api.gcal.listCalendars();
+    setGoogleCalendars(cals);
+  }, [api]);
+
   // Initial load
   useEffect(() => {
     let mounted = true;
     const load = async () => {
       try {
-        const [st, cfg] = await Promise.all([api.tracker.getState(), api.settings.get()]);
+        const [st, cfg, plat, gStatus] = await Promise.all([
+          api.tracker.getState(),
+          api.settings.get(),
+          api.settings.getPlatform(),
+          api.gcal.getStatus(),
+        ]);
         if (!mounted) return;
         setTracker(st);
+        setPlatform(plat || "linux");
         setSettings({ ...DEFAULT_SETTINGS, ...cfg, language: normalizeLanguage(cfg.language) });
+        setGoogleStatus(gStatus);
         await Promise.all([
           refreshCatalog(),
           refreshEntriesAndGoals(),
           refreshClock(),
           refreshStats(statsPeriod),
         ]);
+        if (mounted && gStatus.connected) {
+          void api.gcal.listCalendars().then((cals) => {
+            if (mounted) setGoogleCalendars(cals);
+          }).catch(() => {});
+        }
       } catch (err) {
         console.error("Failed to initialize Worklog:", err);
       }
@@ -237,6 +298,14 @@ export function App() {
       }),
       api.events.onAlarmResolved(({ alarmId }) => {
         setRingingAlarms((prev) => prev.filter((a) => a.alarmId !== alarmId));
+      }),
+      api.events.onGoogleStatusChanged((st) => {
+        setGoogleStatus(st);
+        if (st.connected) {
+          void api.gcal.listCalendars().then(setGoogleCalendars).catch(() => {});
+        } else {
+          setGoogleCalendars([]);
+        }
       }),
     ];
     return () => {
@@ -462,6 +531,45 @@ export function App() {
     }
   };
 
+  // --- Google Calendar Handlers ---
+  const handleSaveGoogleCredentials = async (clientId: string, clientSecret: string) => {
+    setGoogleStatus(await api.gcal.saveCredentials(clientId, clientSecret));
+  };
+
+  const handleImportGoogleCredentials = async (rawJson: string) => {
+    setGoogleStatus(await api.gcal.importCredentialsJSON(rawJson));
+  };
+
+  const handleStartGoogleAuth = async (): Promise<string> => {
+    const url = await api.gcal.startAuth();
+    setGoogleStatus(await api.gcal.getStatus());
+    return url;
+  };
+
+  const handleCancelGoogleAuth = async () => {
+    await api.gcal.cancelAuth();
+    setGoogleStatus(await api.gcal.getStatus());
+  };
+
+  const handleDisconnectGoogle = async () => {
+    setGoogleStatus(await api.gcal.disconnect());
+    setGoogleCalendars([]);
+  };
+
+  const handleSelectGoogleCalendar = async (calendarId: string, calendarName: string) => {
+    setGoogleStatus(await api.gcal.selectCalendar(calendarId, calendarName));
+  };
+
+  const handleToggleGoogleAutoSync = async (enabled: boolean) => {
+    setGoogleStatus(await api.gcal.setSyncEnabled(enabled));
+  };
+
+  const handleSyncGooglePending = async (): Promise<GoogleSyncResult> => {
+    const res = await api.gcal.syncPending();
+    await refreshEntriesAndGoals();
+    return res;
+  };
+
   const openManualEntry = (slot: CalendarSlotSelection | null = null) => {
     setEditingEntry(null);
     setEntryInitialSlot(slot);
@@ -477,11 +585,11 @@ export function App() {
   return (
     <I18nProvider language={lang}>
       <div
-        data-layout-mode={isMobile ? "mobile" : isWide ? "wide" : "compact"}
+        data-layout-mode={isPhoneAppMode ? "mobile" : isWide ? "wide" : "compact"}
         className="flex h-screen w-screen overflow-hidden bg-white text-[#202020]"
       >
-        {/* Desktop Left Sidebar (hidden in phone / narrow COSMIC tile mode) */}
-        {!isMobile && (
+        {/* Desktop Left Sidebar (hidden in phone / Android mode) */}
+        {!isPhoneAppMode && (
           <Sidebar
             activeTab={activeTab}
             selectedProjectId={selectedProjectId}
@@ -505,12 +613,13 @@ export function App() {
         {/* Main Column */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
           {/* Phone mode compact header */}
-          {isMobile && (
+          {isPhoneAppMode && (
             <MobileHeader
               todayTotalSeconds={todayTotalSeconds}
               selectedProject={selectedProject}
               onOpenDrawer={() => setMobileDrawerOpen(true)}
               onOpenManualEntry={() => openManualEntry(null)}
+              onOpenFocusMode={() => setFocusModeOpen(true)}
             />
           )}
 
@@ -523,14 +632,15 @@ export function App() {
             onResolveIdle={handleResolveIdle}
           />
 
-          {/* Always-accessible top Tracker Bar (shown always on desktop; on mobile shown on workspace or while active) */}
-          {(!isMobile || activeTab === "workspace" || tracker.active) && (
+          {/* Always-accessible top Tracker Bar */}
+          {(!isPhoneAppMode || activeTab === "workspace" || tracker.active) && (
             <TrackerBar
               tracker={tracker}
               settings={settings}
               projects={projects}
               tags={tags}
-              isMobile={isMobile}
+              isMobile={isPhoneAppMode}
+              onOpenFocusMode={isPhoneAppMode ? () => setFocusModeOpen(true) : undefined}
               onStartTracker={handleStartTracker}
               onUpdateActive={handleUpdateActive}
               onPause={handlePause}
@@ -558,8 +668,8 @@ export function App() {
                 timers={timers}
                 alarms={alarms}
                 selectedProjectId={selectedProjectId}
-                isMobile={isMobile}
-                isWide={isWide}
+                isMobile={isPhoneAppMode}
+                isWide={isWide && !isPhoneAppMode}
                 onSelectProject={setSelectedProjectId}
                 onSelectCalendarSlot={(slot) => openManualEntry(slot)}
                 onContinueEntry={handleContinueEntry}
@@ -611,6 +721,8 @@ export function App() {
               <SettingsView
                 settings={settings}
                 projects={projects}
+                googleStatus={googleStatus}
+                googleCalendars={googleCalendars}
                 onSaveSettings={handleSaveSettings}
                 onTestSound={(cue) => api.clock.testSound(cue)}
                 onEditProject={(project) => {
@@ -618,12 +730,21 @@ export function App() {
                   setProjectModalOpen(true);
                 }}
                 onDeleteProject={handleDeleteProject}
+                onSaveGoogleCredentials={handleSaveGoogleCredentials}
+                onImportGoogleCredentials={handleImportGoogleCredentials}
+                onStartGoogleAuth={handleStartGoogleAuth}
+                onCancelGoogleAuth={handleCancelGoogleAuth}
+                onDisconnectGoogle={handleDisconnectGoogle}
+                onRefreshGoogleCalendars={refreshGoogleCalendars}
+                onSelectGoogleCalendar={handleSelectGoogleCalendar}
+                onToggleGoogleAutoSync={handleToggleGoogleAutoSync}
+                onSyncGooglePending={handleSyncGooglePending}
               />
             )}
           </main>
 
           {/* Phone mode bottom tab bar */}
-          {isMobile && (
+          {isPhoneAppMode && (
             <MobileBottomNav
               activeTab={activeTab}
               runningTimersCount={runningTimersCount}
@@ -631,6 +752,24 @@ export function App() {
             />
           )}
         </div>
+
+        {/* Fullscreen Focus Mode Overlay (Phone Mode / Android APK only) */}
+        {isPhoneAppMode && (
+          <FocusModeOverlay
+            open={focusModeOpen}
+            tracker={tracker}
+            settings={settings}
+            projects={projects}
+            onClose={() => setFocusModeOpen(false)}
+            onStartTracker={handleStartTracker}
+            onUpdateActive={handleUpdateActive}
+            onPause={handlePause}
+            onResume={handleResume}
+            onSkipPhase={handleSkipPhase}
+            onStop={handleStop}
+            onDiscard={handleDiscard}
+          />
+        )}
 
         {/* Phone mode Projects & Tags slide-over drawer */}
         <MobileDrawer
@@ -694,7 +833,7 @@ export function App() {
           <div
             role="status"
             className={`fixed right-4 z-40 rounded-md border border-[#DCDCDC] bg-white px-3.5 py-2 text-[12.5px] text-[#202020] shadow-[0_6px_20px_rgba(0,0,0,0.08)] ${
-              isMobile ? "bottom-16 left-4" : "bottom-5"
+              isPhoneAppMode ? "bottom-16 left-4" : "bottom-5"
             }`}
           >
             {notice}

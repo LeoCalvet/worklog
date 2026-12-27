@@ -29,6 +29,11 @@ export const ClockTimerFinished = "clock:timer-finished";
 export const ClockTimersUpdated = "clock:timers-updated";
 
 /**
+ * Name of the custom event "gcal:status-changed".
+ */
+export const GcalStatusChanged = "gcal:status-changed";
+
+/**
  * Name of the custom event "tracker:entry-saved".
  */
 export const TrackerEntrySaved = "tracker:entry-saved";

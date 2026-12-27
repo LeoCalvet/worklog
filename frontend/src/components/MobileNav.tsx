@@ -4,6 +4,7 @@ import {
   BarChart2,
   CalendarDays,
   Hash,
+  Maximize2,
   Menu,
   Plus,
   Settings,
@@ -19,6 +20,7 @@ interface MobileHeaderProps {
   selectedProject: Project | null;
   onOpenDrawer: () => void;
   onOpenManualEntry: () => void;
+  onOpenFocusMode: () => void;
 }
 
 export function MobileHeader({
@@ -26,6 +28,7 @@ export function MobileHeader({
   selectedProject,
   onOpenDrawer,
   onOpenManualEntry,
+  onOpenFocusMode,
 }: MobileHeaderProps) {
   const { t } = useI18n();
   return (
@@ -47,10 +50,19 @@ export function MobileHeader({
         </span>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5">
         <span className="tabular-nums text-[12px] font-medium text-[#666666]">
           {formatDurationHuman(todayTotalSeconds)}
         </span>
+        <button
+          type="button"
+          onClick={onOpenFocusMode}
+          aria-label={t.focusMode.enter}
+          title={t.focusMode.enter}
+          className="rounded-md border border-[#E5E5E5] bg-white p-1.5 text-[#555555] hover:border-[#DC4C3E] hover:text-[#DC4C3E]"
+        >
+          <Maximize2 className="h-3.5 w-3.5" />
+        </button>
         <button
           type="button"
           onClick={onOpenManualEntry}
