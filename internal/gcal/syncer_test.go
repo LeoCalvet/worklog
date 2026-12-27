@@ -441,3 +441,85 @@ func TestOAuthLoopbackFlowAndFullUnidirectionalSync(t *testing.T) {
 		t.Fatalf("unexpected status after disconnect: %+v", st)
 	}
 }
+
+func TestConsolidatedPomodoroSyncUpdatesSingleEvent(t *testing.T) {
+	store, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open memory store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	mock, srv := newMockGoogleServer(t)
+	client := &Client{
+		HTTPClient:      srv.Client(),
+		AuthURL:         srv.URL + "/auth",
+		TokenURL:        srv.URL + "/token",
+		CalendarBaseURL: srv.URL + "/calendar/v3",
+	}
+	tokens := NewMemoryTokenStore()
+	_ = tokens.Save(Credentials{
+		ClientID:     "cid",
+		ClientSecret: "sec",
+		AccessToken:  "valid-token",
+		RefreshToken: "refresh-token",
+		Expiry:       time.Now().Add(time.Hour),
+		AccountEmail: "leo@example.com",
+	})
+
+	cfg, _ := store.GetSettings()
+	cfg.GoogleSyncEnabled = true
+	cfg.GoogleCalendarID = "worklog-cal@group.calendar.google.com"
+	cfg.PomodoroCalendarMode = domain.PomodoroCalendarConsolidated
+	_ = store.SaveSettings(cfg)
+
+	syncer := NewSyncer(store, tokens, client, nil, nil)
+	t.Cleanup(syncer.Shutdown)
+
+	projs, _ := store.ListProjects(false)
+	pid := projs[0].ID
+	start := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+
+	// Cycle 1 creates a new entry -> syncs as evt-1
+	entry, err := store.CreateEntry(domain.TimeEntry{
+		Description:     "Deep work",
+		ProjectID:       &pid,
+		Mode:            domain.ModePomodoro,
+		StartedAt:       domain.FormatTime(start),
+		EndedAt:         domain.FormatTime(start.Add(25 * time.Minute)),
+		DurationSeconds: 1500,
+		PomodoroCount:   1,
+		SessionGroupID:  "sess-cons",
+		SyncStatus:      domain.SyncStatusPendingCreate,
+	}, nil)
+	if err != nil {
+		t.Fatalf("create cycle 1: %v", err)
+	}
+	res, err := syncer.SyncPending(context.Background(), false)
+	if err != nil || res.Created != 1 {
+		t.Fatalf("sync cycle 1 failed: res=%+v err=%v", res, err)
+	}
+
+	// Cycle 2 consolidates into the same entry -> transitions to pending_update -> PATCHes evt-1
+	_, err = store.UpdateConsolidatedEntry(
+		entry.ID,
+		"Deep work",
+		&pid,
+		domain.FormatTime(start.Add(55*time.Minute)),
+		3000,
+		2,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("consolidate cycle 2: %v", err)
+	}
+	res, err = syncer.SyncPending(context.Background(), false)
+	if err != nil || res.Updated != 1 || res.Created != 0 {
+		t.Fatalf("expected consolidated update on same event, got res=%+v err=%v", res, err)
+	}
+	mock.mu.Lock()
+	patched := mock.updatedEvents["evt-1"]
+	mock.mu.Unlock()
+	if !strings.Contains(patched.Description, "Pomodoro (2 cycles)") {
+		t.Fatalf("expected consolidated description to show 2 cycles, got %q", patched.Description)
+	}
+}
