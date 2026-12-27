@@ -38,6 +38,7 @@ jobs:
             ./internal/domain/... \
             ./internal/storage/... \
             ./internal/engine/... \
+            ./internal/gcal/... \
             ./internal/services/...
           go tool cover -func=coverage.out | tail -n 1
 

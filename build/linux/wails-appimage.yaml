@@ -3,7 +3,7 @@ project:
   name: worklog
   product_name: Worklog
   identifier: dev.calvet.worklog
-  version: 0.1.0
+  version: 0.2.0
   binary_name: worklog
   build_number: 1
   company: Leonardo Calvet

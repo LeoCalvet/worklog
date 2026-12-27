@@ -7,7 +7,7 @@ info:
   description: "Local-first time tracker, Pomodoro, calendar timeline, timers, and alarms"
   copyright: "(c) 2026 Leonardo Calvet"
   comments: "Local-first productivity clock and time tracker"
-  version: "0.1.0"
+  version: "0.2.0"
 
 dev_mode:
   root_path: .

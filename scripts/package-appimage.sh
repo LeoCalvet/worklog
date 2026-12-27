@@ -29,7 +29,7 @@ go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o "$ROOT_D
 cp "$ROOT_DIR/build/linux/wails-appimage.yaml" "$ROOT_DIR/wails.yaml"
 WAILS_EXP_USE_WAKE=1 wails3 build --targets linux/amd64 --formats appimage
 
-APPIMAGE="$ROOT_DIR/bin/worklog-0.1.0-amd64.AppImage"
+APPIMAGE="$ROOT_DIR/bin/worklog-0.2.0-amd64.AppImage"
 
 # 4. Workaround for Wails v3.2.0 usrmerge bug on Ubuntu/Pop!_OS 24.04:
 # When /lib is a symlink to /usr/lib, Wails resolves /lib/x86_64-linux-gnu/webkitgtk-6.0

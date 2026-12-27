@@ -16,9 +16,24 @@ func main() {
 	must(os.MkdirAll("internal/assets/sounds", 0o755))
 	must(os.MkdirAll("build", 0o755))
 
-	// App icons (512x512 for desktop/AppImage, 64x64 for System Tray)
+	// App icons (512x512 for desktop/AppImage, 64x64 for System Tray, Android mipmaps)
 	must(writeIcon("build/appicon.png", 512))
 	must(writeIcon("internal/assets/tray_icon.png", 64))
+
+	androidIcons := map[string]int{
+		"mipmap-mdpi":    48,
+		"mipmap-hdpi":    72,
+		"mipmap-xhdpi":   96,
+		"mipmap-xxhdpi":  144,
+		"mipmap-xxxhdpi": 192,
+	}
+	for dir, size := range androidIcons {
+		base := filepath.Join("build/android/app/src/main/res", dir)
+		if _, err := os.Stat(base); err == nil {
+			must(writeIcon(filepath.Join(base, "ic_launcher.png"), size))
+			must(writeIcon(filepath.Join(base, "ic_launcher_round.png"), size))
+		}
+	}
 
 	// Embedded WAV alert sounds (44.1kHz, 16-bit mono PCM)
 	must(writeWAV("internal/assets/sounds/pomodoro.wav", synthPomodoroChime()))
