@@ -371,6 +371,109 @@ func (s *Store) DeleteEntry(id int64) error {
 	return err
 }
 
+// MarkEntryPendingCreate transitions a non-deleted "local" entry to "pending_create" for push sync.
+func (s *Store) MarkEntryPendingCreate(id int64) error {
+	now := domain.FormatTime(time.Now())
+	_, err := s.db.Exec(
+		`UPDATE time_entries SET sync_status = ?, updated_at = ? WHERE id = ? AND deleted_at = '' AND sync_status = ?`,
+		domain.SyncStatusPendingCreate, now, id, domain.SyncStatusLocal,
+	)
+	return err
+}
+
+// ListEntriesForSync returns entries queued for Google Calendar push sync (creates, updates, deletes).
+// When includeLocal is true, non-deleted entries with sync_status='local' are also included.
+func (s *Store) ListEntriesForSync(includeLocal bool) ([]domain.TimeEntry, error) {
+	where := `(
+		(e.deleted_at = '' AND e.sync_status IN ('pending_create', 'pending_update'))
+		OR (e.deleted_at != '' AND e.sync_status = 'pending_delete' AND e.google_event_id != '')
+	)`
+	if includeLocal {
+		where = `(
+			(e.deleted_at = '' AND e.sync_status IN ('local', 'pending_create', 'pending_update'))
+			OR (e.deleted_at != '' AND e.sync_status = 'pending_delete' AND e.google_event_id != '')
+		)`
+	}
+
+	rows, err := s.db.Query(`
+		SELECT e.id, e.description, e.project_id, COALESCE(p.name, ''), COALESCE(p.color, ''),
+		       e.mode, e.started_at, e.ended_at, e.duration_seconds, e.pomodoro_count,
+		       e.session_group_id, e.google_event_id, e.sync_status, e.deleted_at,
+		       e.created_at, e.updated_at
+		FROM time_entries e
+		LEFT JOIN projects p ON p.id = e.project_id
+		WHERE ` + where + `
+		ORDER BY e.started_at ASC, e.id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	entries := make([]domain.TimeEntry, 0)
+	ids := make([]int64, 0)
+	for rows.Next() {
+		entry, err := scanEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+		ids = append(ids, entry.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	tagMap, err := s.loadTagsForEntries(ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		if tags, ok := tagMap[entries[i].ID]; ok {
+			entries[i].Tags = tags
+		} else {
+			entries[i].Tags = []domain.Tag{}
+		}
+	}
+	return entries, nil
+}
+
+// CountPendingSync counts entries awaiting push sync (including unsynced local entries when includeLocal is true).
+func (s *Store) CountPendingSync(includeLocal bool) (int, error) {
+	where := `(
+		(deleted_at = '' AND sync_status IN ('pending_create', 'pending_update'))
+		OR (deleted_at != '' AND sync_status = 'pending_delete' AND google_event_id != '')
+	)`
+	if includeLocal {
+		where = `(
+			(deleted_at = '' AND sync_status IN ('local', 'pending_create', 'pending_update'))
+			OR (deleted_at != '' AND sync_status = 'pending_delete' AND google_event_id != '')
+		)`
+	}
+	var count int
+	err := s.db.QueryRow(`SELECT COUNT(1) FROM time_entries WHERE ` + where).Scan(&count)
+	return count, err
+}
+
+// MarkEntrySynced stores the remote Google Calendar event ID and marks an entry synced.
+func (s *Store) MarkEntrySynced(id int64, googleEventID string) error {
+	now := domain.FormatTime(time.Now())
+	_, err := s.db.Exec(
+		`UPDATE time_entries SET google_event_id = ?, sync_status = ?, updated_at = ? WHERE id = ? AND deleted_at = ''`,
+		googleEventID, domain.SyncStatusSynced, now, id,
+	)
+	return err
+}
+
+// PurgeDeletedEntry permanently removes a soft-deleted entry once Google Calendar deletion is confirmed.
+func (s *Store) PurgeDeletedEntry(id int64) error {
+	_, err := s.db.Exec(
+		`DELETE FROM time_entries WHERE id = ? AND deleted_at != '' AND sync_status = ?`,
+		id, domain.SyncStatusPendingDelete,
+	)
+	return err
+}
+
 func replaceEntryTagsTx(tx *sql.Tx, entryID int64, tagIDs []int64) error {
 	if _, err := tx.Exec(`DELETE FROM time_entry_tags WHERE entry_id = ?`, entryID); err != nil {
 		return err

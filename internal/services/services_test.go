@@ -7,6 +7,7 @@ import (
 
 	"github.com/LeoCalvet/worklog/internal/domain"
 	"github.com/LeoCalvet/worklog/internal/engine"
+	"github.com/LeoCalvet/worklog/internal/gcal"
 	"github.com/LeoCalvet/worklog/internal/storage"
 )
 
@@ -24,15 +25,25 @@ func TestServicesEndToEndFlow(t *testing.T) {
 	}
 
 	var updatedCfg domain.Settings
-	trackerSvc := NewTrackerService(trackerEng, store)
-	entrySvc := NewEntryService(store)
+	var focusActive bool
+	var mutatedEntries int
+
+	trackerSvc := NewTrackerService(trackerEng, store, func(active bool) {
+		focusActive = active
+	})
+	entrySvc := NewEntryService(store, func(_ int64) {
+		mutatedEntries++
+	})
 	projectSvc := NewProjectService(store)
 	goalSvc := NewGoalService(store, trackerEng)
 	clockSvc := NewClockService(clockEng, store, engine.NopAudioPlayer{})
 	statsSvc := NewStatsService(store)
-	settingsSvc := NewSettingsService(store, func(cfg domain.Settings) {
+	settingsSvc := NewSettingsService(store, "linux", func(cfg domain.Settings) {
 		updatedCfg = cfg
 	})
+	gcalSyncer := gcal.NewSyncer(store, gcal.NewMemoryTokenStore(), gcal.NewClient(), nil, nil)
+	defer gcalSyncer.Shutdown()
+	gcalSvc := NewGoogleCalendarService(gcalSyncer)
 
 	// 1. Create manual entry and continue it with 1 click
 	projects, _ := projectSvc.ListProjects(false)
@@ -52,6 +63,9 @@ func TestServicesEndToEndFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create manual entry: %v", err)
 	}
+	if mutatedEntries != 1 {
+		t.Fatalf("expected entry change hook called once, got %d", mutatedEntries)
+	}
 
 	st, err := trackerSvc.ContinueEntry(manual.ID)
 	if err != nil {
@@ -60,6 +74,11 @@ func TestServicesEndToEndFlow(t *testing.T) {
 	if !st.Active || st.Description != "Review algorithms" || st.Mode != domain.ModePomodoro || len(st.TagIDs) != 1 {
 		t.Fatalf("unexpected continued tracker state: %+v", st)
 	}
+	trackerSvc.SetFocusMode(true)
+	if !focusActive {
+		t.Fatalf("expected focus mode callback true")
+	}
+	trackerSvc.SetFocusMode(false)
 	trackerSvc.Discard()
 
 	// 2. Goals & Stats reflect created entry
@@ -73,6 +92,9 @@ func TestServicesEndToEndFlow(t *testing.T) {
 	}
 
 	// 3. Settings update triggers callback with normalized idle threshold and language
+	if settingsSvc.GetPlatform() != "linux" {
+		t.Fatalf("expected linux platform, got %q", settingsSvc.GetPlatform())
+	}
 	cfg, _ := settingsSvc.Get()
 	cfg.IdleThresholdMinutes = 12
 	cfg.Language = domain.LangPTBR
@@ -83,7 +105,13 @@ func TestServicesEndToEndFlow(t *testing.T) {
 		t.Fatalf("unexpected settings callback payload: %+v", updatedCfg)
 	}
 
-	// 4. Standalone clock service works independently
+	// 4. GoogleCalendarService credentials & status
+	gst, err := gcalSvc.SaveCredentials("client-id-abc", "client-secret-xyz")
+	if err != nil || !gst.Configured || !gst.HasClientSecret || gst.Connected {
+		t.Fatalf("unexpected google status: %+v err=%v", gst, err)
+	}
+
+	// 5. Standalone clock service works independently
 	tm, err := clockSvc.CreateTimer("Tea", 180, false)
 	if err != nil || tm.DurationSeconds != 180 {
 		t.Fatalf("create standalone timer failed: %+v err=%v", tm, err)

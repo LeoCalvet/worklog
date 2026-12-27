@@ -4,17 +4,16 @@ import (
 	"embed"
 	"fmt"
 	"log"
+	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"github.com/LeoCalvet/worklog/internal/assets"
-	"github.com/LeoCalvet/worklog/internal/desktop"
 	"github.com/LeoCalvet/worklog/internal/domain"
 	"github.com/LeoCalvet/worklog/internal/engine"
+	"github.com/LeoCalvet/worklog/internal/gcal"
 	"github.com/LeoCalvet/worklog/internal/services"
 	"github.com/LeoCalvet/worklog/internal/storage"
 )
@@ -44,6 +43,21 @@ func init() {
 	application.RegisterEvent[domain.CountdownTimer]("clock:timer-finished")
 	application.RegisterEvent[domain.RingingAlarm]("clock:alarm-triggered")
 	application.RegisterEvent[AlarmResolvedPayload]("clock:alarm-resolved")
+	application.RegisterEvent[domain.GoogleSyncStatus]("gcal:status-changed")
+}
+
+// platformBackend abstracts Linux desktop (D-Bus, Wayland, System Tray) vs Android mobile capabilities.
+type platformBackend interface {
+	Name() string
+	Audio() engine.AudioPlayer
+	Notifier() engine.Notifier
+	StartIdle(threshold time.Duration, onIdle func(idleStart, resumedAt time.Time, reason string))
+	UpdateIdleThreshold(threshold time.Duration)
+	ConfigureApp(app *application.App, win *application.WebviewWindow, store *storage.Store, trackerEng *engine.TrackerEngine, sink *wailsEventSink, lang string)
+	OpenURL(app *application.App, rawURL string) error
+	SetFocusFullscreen(active bool)
+	OnTrackerStateChanged(state domain.TrackerState, lang string)
+	Shutdown()
 }
 
 type trayStrings struct {
@@ -91,10 +105,12 @@ func trayStringsFor(lang string) trayStrings {
 	}
 }
 
-// wailsEventSink bridges Go engines to Wails frontend events and System Tray labels.
+// wailsEventSink bridges Go engines to Wails frontend events, tray/platform updates, and Google sync.
 type wailsEventSink struct {
 	mu          sync.Mutex
 	app         *application.App
+	platform    platformBackend
+	gcalSyncer  *gcal.Syncer
 	tray        *application.SystemTray
 	statusItem  *application.MenuItem
 	openItem    *application.MenuItem
@@ -125,6 +141,15 @@ func (s *wailsEventSink) bindApp(
 	s.stopItem = stopItem
 	s.quitItem = quitItem
 	s.lang = lang
+}
+
+func (s *wailsEventSink) EmitGoogleStatus(status domain.GoogleSyncStatus) {
+	s.mu.Lock()
+	app := s.app
+	s.mu.Unlock()
+	if app != nil {
+		app.Event.Emit("gcal:status-changed", status)
+	}
 }
 
 func (s *wailsEventSink) SetLanguage(lang string) {
@@ -169,6 +194,7 @@ func (s *wailsEventSink) SetLanguage(lang string) {
 func (s *wailsEventSink) OnTrackerTick(state domain.TrackerState) {
 	s.mu.Lock()
 	app := s.app
+	plat := s.platform
 	tray := s.tray
 	statusItem := s.statusItem
 	pauseItem := s.pauseItem
@@ -206,15 +232,22 @@ func (s *wailsEventSink) OnTrackerTick(state domain.TrackerState) {
 		if stopItem != nil {
 			stopItem.SetEnabled(state.Active)
 		}
+		if plat != nil {
+			plat.OnTrackerStateChanged(state, lang)
+		}
 	}
 }
 
 func (s *wailsEventSink) OnTrackerEntrySaved(entry domain.TimeEntry) {
 	s.mu.Lock()
 	app := s.app
+	syncer := s.gcalSyncer
 	s.mu.Unlock()
 	if app != nil {
 		app.Event.Emit("tracker:entry-saved", entry)
+	}
+	if syncer != nil {
+		syncer.OnEntryMutated(entry.ID)
 	}
 }
 
@@ -330,12 +363,19 @@ func main() {
 		log.Fatalf("open sqlite store: %v", err)
 	}
 
-	audio := desktop.NewLinuxAudioPlayer()
-	notifier := desktop.NewDBusNotifier()
-	sink := &wailsEventSink{}
+	plat := newPlatformBackend()
 
-	trackerEng := engine.NewTrackerEngine(store, notifier, audio, sink)
-	clockEng, err := engine.NewClockEngine(store, notifier, audio, sink)
+	tokenPath := filepath.Join(filepath.Dir(store.Path()), "google_oauth.json")
+	tokenStore := gcal.NewFileTokenStore(tokenPath)
+
+	sink := &wailsEventSink{platform: plat}
+	gcalSyncer := gcal.NewSyncer(store, tokenStore, gcal.NewClient(), nil, func(st domain.GoogleSyncStatus) {
+		sink.EmitGoogleStatus(st)
+	})
+	sink.gcalSyncer = gcalSyncer
+
+	trackerEng := engine.NewTrackerEngine(store, plat.Notifier(), plat.Audio(), sink)
+	clockEng, err := engine.NewClockEngine(store, plat.Notifier(), plat.Audio(), sink)
 	if err != nil {
 		log.Fatalf("start clock engine: %v", err)
 	}
@@ -345,20 +385,21 @@ func main() {
 		cfg = domain.DefaultSettings()
 	}
 
-	idleMon := desktop.NewIdleMonitor(time.Duration(cfg.IdleThresholdMinutes)*time.Minute, func(idleStart, resumedAt time.Time, reason string) {
-		trackerEng.ReportIdle(idleStart, resumedAt, reason)
+	trackerSvc := services.NewTrackerService(trackerEng, store, func(active bool) {
+		plat.SetFocusFullscreen(active)
 	})
-
-	trackerSvc := services.NewTrackerService(trackerEng, store)
-	entrySvc := services.NewEntryService(store)
+	entrySvc := services.NewEntryService(store, func(entryID int64) {
+		gcalSyncer.OnEntryMutated(entryID)
+	})
 	projectSvc := services.NewProjectService(store)
 	goalSvc := services.NewGoalService(store, trackerEng)
-	clockSvc := services.NewClockService(clockEng, store, audio)
+	clockSvc := services.NewClockService(clockEng, store, plat.Audio())
 	statsSvc := services.NewStatsService(store)
-	settingsSvc := services.NewSettingsService(store, func(updated domain.Settings) {
-		idleMon.UpdateThreshold(time.Duration(updated.IdleThresholdMinutes) * time.Minute)
+	settingsSvc := services.NewSettingsService(store, plat.Name(), func(updated domain.Settings) {
+		plat.UpdateIdleThreshold(time.Duration(updated.IdleThresholdMinutes) * time.Minute)
 		sink.SetLanguage(updated.Language)
 	})
+	gcalSvc := services.NewGoogleCalendarService(gcalSyncer)
 
 	app := application.New(application.Options{
 		Name:        "Worklog",
@@ -372,6 +413,7 @@ func main() {
 			application.NewService(clockSvc),
 			application.NewService(statsSvc),
 			application.NewService(settingsSvc),
+			application.NewService(gcalSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(frontendAssets),
@@ -381,7 +423,9 @@ func main() {
 		},
 	})
 
-	var quitting atomic.Bool
+	gcalSyncer.SetOpenURL(func(rawURL string) error {
+		return plat.OpenURL(app, rawURL)
+	})
 
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "Worklog",
@@ -393,117 +437,19 @@ func main() {
 		URL:              "/",
 	})
 
-	// Close-to-tray behavior so alarms, countdown timers, and tracking keep running in the background.
-	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if quitting.Load() {
-			return
-		}
-		currentCfg, err := store.GetSettings()
-		if err == nil && currentCfg.CloseToTray {
-			e.Cancel()
-			win.Hide()
-		}
-	})
-
-	// Native Wails v3 System Tray (StatusNotifierItem / AppIndicator on Pop!_OS COSMIC / Wayland)
-	tr := trayStringsFor(cfg.Language)
-	tray := app.SystemTray.New()
-	tray.SetIcon(assets.TrayIcon)
-	tray.SetTooltip(tr.idle)
-
-	trayMenu := app.NewMenu()
-	statusItem := trayMenu.Add(tr.idle)
-	statusItem.SetEnabled(false)
-	trayMenu.AddSeparator()
-
-	openItem := trayMenu.Add(tr.open)
-	openItem.OnClick(func(_ *application.Context) {
-		win.Show()
-		win.Focus()
-	})
-
-	pauseItem := trayMenu.Add(tr.pause)
-	pauseItem.SetEnabled(false)
-	pauseItem.OnClick(func(_ *application.Context) {
-		st := trackerEng.State()
-		if !st.Active {
-			return
-		}
-		if st.Paused {
-			trackerEng.Resume()
-		} else {
-			trackerEng.Pause()
-		}
-	})
-
-	stopItem := trayMenu.Add(tr.stop)
-	stopItem.SetEnabled(false)
-	stopItem.OnClick(func(_ *application.Context) {
-		_, _, _ = trackerEng.Stop()
-	})
-
-	trayMenu.AddSeparator()
-	quitItem := trayMenu.Add(tr.quit)
-	quitItem.OnClick(func(_ *application.Context) {
-		quitting.Store(true)
-		app.Quit()
-	})
-
-	tray.SetMenu(trayMenu)
-	tray.OnClick(func() {
-		if win.IsVisible() {
-			win.Hide()
-		} else {
-			win.Show()
-			win.Focus()
-		}
-	})
-
-	sink.bindApp(app, tray, statusItem, openItem, pauseItem, stopItem, quitItem, cfg.Language)
-
-	// Hook OS sleep & screen-lock events directly into idle detection.
-	var awayMu sync.Mutex
-	var sleepAt, lockAt time.Time
-
-	app.Event.OnApplicationEvent(events.Common.SystemWillSleep, func(_ *application.ApplicationEvent) {
-		awayMu.Lock()
-		sleepAt = time.Now()
-		awayMu.Unlock()
-	})
-	app.Event.OnApplicationEvent(events.Common.SystemDidWake, func(_ *application.ApplicationEvent) {
-		awayMu.Lock()
-		start := sleepAt
-		sleepAt = time.Time{}
-		awayMu.Unlock()
-		if !start.IsZero() {
-			trackerEng.ReportIdle(start, time.Now(), "sleep")
-		}
-	})
-	app.Event.OnApplicationEvent(events.Common.ScreenLocked, func(_ *application.ApplicationEvent) {
-		awayMu.Lock()
-		lockAt = time.Now()
-		awayMu.Unlock()
-	})
-	app.Event.OnApplicationEvent(events.Common.ScreenUnlocked, func(_ *application.ApplicationEvent) {
-		awayMu.Lock()
-		start := lockAt
-		lockAt = time.Time{}
-		awayMu.Unlock()
-		if !start.IsZero() {
-			trackerEng.ReportIdle(start, time.Now(), "screen_lock")
-		}
+	plat.ConfigureApp(app, win, store, trackerEng, sink, cfg.Language)
+	plat.StartIdle(time.Duration(cfg.IdleThresholdMinutes)*time.Minute, func(idleStart, resumedAt time.Time, reason string) {
+		trackerEng.ReportIdle(idleStart, resumedAt, reason)
 	})
 
 	trackerEng.StartLoop()
 	clockEng.StartLoop()
-	idleMon.Start()
 
 	app.OnShutdown(func() {
-		idleMon.Stop()
+		gcalSyncer.Shutdown()
+		plat.Shutdown()
 		trackerEng.Shutdown()
 		clockEng.Shutdown()
-		audio.StopAll()
-		notifier.Close()
 		_ = store.Close()
 	})
 

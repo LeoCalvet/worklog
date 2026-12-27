@@ -1,23 +1,30 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"time"
 
 	"github.com/LeoCalvet/worklog/internal/domain"
 	"github.com/LeoCalvet/worklog/internal/engine"
+	"github.com/LeoCalvet/worklog/internal/gcal"
 	"github.com/LeoCalvet/worklog/internal/storage"
 )
 
 // --- TrackerService ---
 
 type TrackerService struct {
-	engine *engine.TrackerEngine
-	store  *storage.Store
+	engine      *engine.TrackerEngine
+	store       *storage.Store
+	onFocusMode func(active bool)
 }
 
-func NewTrackerService(eng *engine.TrackerEngine, store *storage.Store) *TrackerService {
-	return &TrackerService{engine: eng, store: store}
+func NewTrackerService(eng *engine.TrackerEngine, store *storage.Store, onFocusMode func(active bool)) *TrackerService {
+	return &TrackerService{
+		engine:      eng,
+		store:       store,
+		onFocusMode: onFocusMode,
+	}
 }
 
 func (s *TrackerService) GetState() domain.TrackerState {
@@ -78,14 +85,25 @@ func (s *TrackerService) ResolveIdle(action string) (domain.TrackerState, error)
 	return st, err
 }
 
+// SetFocusMode toggles native immersive focus mode (Android fullscreen + keep-awake; no-op on desktop).
+func (s *TrackerService) SetFocusMode(active bool) {
+	if s.onFocusMode != nil {
+		s.onFocusMode(active)
+	}
+}
+
 // --- EntryService ---
 
 type EntryService struct {
-	store *storage.Store
+	store         *storage.Store
+	onEntryChange func(entryID int64)
 }
 
-func NewEntryService(store *storage.Store) *EntryService {
-	return &EntryService{store: store}
+func NewEntryService(store *storage.Store, onEntryChange func(entryID int64)) *EntryService {
+	return &EntryService{
+		store:         store,
+		onEntryChange: onEntryChange,
+	}
 }
 
 func (s *EntryService) List(filter domain.EntryFilter) ([]domain.TimeEntry, error) {
@@ -97,7 +115,7 @@ func (s *EntryService) CreateManual(input domain.ManualEntryInput) (domain.TimeE
 	if mode != domain.ModePomodoro {
 		mode = domain.ModeStopwatch
 	}
-	return s.store.CreateEntry(domain.TimeEntry{
+	created, err := s.store.CreateEntry(domain.TimeEntry{
 		Description:   input.Description,
 		ProjectID:     input.ProjectID,
 		Mode:          mode,
@@ -106,14 +124,34 @@ func (s *EntryService) CreateManual(input domain.ManualEntryInput) (domain.TimeE
 		PomodoroCount: input.PomodoroCount,
 		SyncStatus:    domain.SyncStatusLocal,
 	}, input.TagIDs)
+	if err != nil {
+		return domain.TimeEntry{}, err
+	}
+	if s.onEntryChange != nil {
+		s.onEntryChange(created.ID)
+	}
+	return created, nil
 }
 
 func (s *EntryService) Update(input domain.UpdateEntryInput) (domain.TimeEntry, error) {
-	return s.store.UpdateEntry(input)
+	updated, err := s.store.UpdateEntry(input)
+	if err != nil {
+		return domain.TimeEntry{}, err
+	}
+	if s.onEntryChange != nil {
+		s.onEntryChange(updated.ID)
+	}
+	return updated, nil
 }
 
 func (s *EntryService) Delete(id int64) error {
-	return s.store.DeleteEntry(id)
+	if err := s.store.DeleteEntry(id); err != nil {
+		return err
+	}
+	if s.onEntryChange != nil {
+		s.onEntryChange(0)
+	}
+	return nil
 }
 
 // --- ProjectService ---
@@ -279,12 +317,17 @@ func (s *StatsService) GetSummary(period string) (domain.StatsSummary, error) {
 
 type SettingsService struct {
 	store            *storage.Store
+	platform         string
 	onSettingsChange func(cfg domain.Settings)
 }
 
-func NewSettingsService(store *storage.Store, onSettingsChange func(cfg domain.Settings)) *SettingsService {
+func NewSettingsService(store *storage.Store, platform string, onSettingsChange func(cfg domain.Settings)) *SettingsService {
+	if platform == "" {
+		platform = "linux"
+	}
 	return &SettingsService{
 		store:            store,
+		platform:         platform,
 		onSettingsChange: onSettingsChange,
 	}
 }
@@ -302,4 +345,62 @@ func (s *SettingsService) Save(cfg domain.Settings) (domain.Settings, error) {
 		s.onSettingsChange(norm)
 	}
 	return norm, nil
+}
+
+func (s *SettingsService) GetPlatform() string {
+	return s.platform
+}
+
+// --- GoogleCalendarService ---
+
+type GoogleCalendarService struct {
+	syncer *gcal.Syncer
+}
+
+func NewGoogleCalendarService(syncer *gcal.Syncer) *GoogleCalendarService {
+	return &GoogleCalendarService{syncer: syncer}
+}
+
+func (s *GoogleCalendarService) GetStatus() (domain.GoogleSyncStatus, error) {
+	return s.syncer.Status()
+}
+
+func (s *GoogleCalendarService) SaveCredentials(clientID, clientSecret string) (domain.GoogleSyncStatus, error) {
+	return s.syncer.SaveCredentials(clientID, clientSecret)
+}
+
+func (s *GoogleCalendarService) ImportCredentialsJSON(rawJSON string) (domain.GoogleSyncStatus, error) {
+	return s.syncer.ImportCredentialsJSON(rawJSON)
+}
+
+func (s *GoogleCalendarService) StartAuth() (string, error) {
+	return s.syncer.StartAuth()
+}
+
+func (s *GoogleCalendarService) CancelAuth() {
+	s.syncer.CancelAuth()
+}
+
+func (s *GoogleCalendarService) Disconnect() (domain.GoogleSyncStatus, error) {
+	return s.syncer.Disconnect()
+}
+
+func (s *GoogleCalendarService) ListCalendars() ([]domain.GoogleCalendarInfo, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return s.syncer.ListCalendars(ctx)
+}
+
+func (s *GoogleCalendarService) SelectCalendar(calendarID, calendarName string) (domain.GoogleSyncStatus, error) {
+	return s.syncer.SelectCalendar(calendarID, calendarName)
+}
+
+func (s *GoogleCalendarService) SetSyncEnabled(enabled bool) (domain.GoogleSyncStatus, error) {
+	return s.syncer.SetSyncEnabled(enabled)
+}
+
+func (s *GoogleCalendarService) SyncPending() (domain.GoogleSyncResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	return s.syncer.SyncPending(ctx, true)
 }

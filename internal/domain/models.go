@@ -181,6 +181,9 @@ type Settings struct {
 	SoundEnabled                  bool   `json:"soundEnabled"`
 	NotificationsEnabled          bool   `json:"notificationsEnabled"`
 	CloseToTray                   bool   `json:"closeToTray"`
+	GoogleSyncEnabled             bool   `json:"googleSyncEnabled"`
+	GoogleCalendarID              string `json:"googleCalendarId"`
+	GoogleCalendarName            string `json:"googleCalendarName"`
 }
 
 func DefaultSettings() Settings {
@@ -303,4 +306,37 @@ type StatsSummary struct {
 	ByProject      []ProjectStat `json:"byProject"`
 	ByTag          []TagStat     `json:"byTag"`
 	ByDay          []DayStat     `json:"byDay"`
+}
+
+// GoogleCalendarInfo describes a writable Google Calendar returned by calendarList.
+type GoogleCalendarInfo struct {
+	ID              string `json:"id"`
+	Summary         string `json:"summary"`
+	Primary         bool   `json:"primary"`
+	BackgroundColor string `json:"backgroundColor"`
+}
+
+// GoogleSyncStatus is the safe, non-secret Google Calendar connection snapshot exposed to the UI.
+type GoogleSyncStatus struct {
+	Configured           bool   `json:"configured"`
+	ClientID             string `json:"clientId"`
+	HasClientSecret      bool   `json:"hasClientSecret"`
+	Connected            bool   `json:"connected"`
+	AuthInProgress       bool   `json:"authInProgress"`
+	AccountEmail         string `json:"accountEmail"`
+	SelectedCalendarID   string `json:"selectedCalendarId"`
+	SelectedCalendarName string `json:"selectedCalendarName"`
+	SyncEnabled          bool   `json:"syncEnabled"`
+	PendingCount         int    `json:"pendingCount"`
+	LastSyncAt           string `json:"lastSyncAt"`
+	LastSyncError        string `json:"lastSyncError"`
+}
+
+// GoogleSyncResult reports the outcome of a manual or automatic sync pass.
+type GoogleSyncResult struct {
+	Created int    `json:"created"`
+	Updated int    `json:"updated"`
+	Deleted int    `json:"deleted"`
+	Failed  int    `json:"failed"`
+	Error   string `json:"error"`
 }
